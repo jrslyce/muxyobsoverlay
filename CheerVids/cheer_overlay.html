@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>Cheer Overlay</title>
+  <script src="https://cdn.jsdelivr.net/npm/tmi.js@1.8.5/tmi.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Pacifico&display=swap" rel="stylesheet">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+    }
+
+    #scene {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      transform-origin: top left;
+      overflow: hidden;
+      background: transparent;
+      background-size: 400% 400%;
+      transition: background 0.5s ease;
+    }
+
+    @keyframes gradientBG {
+      0% {
+        background-position: 0% 50%;
+      }
+
+      50% {
+        background-position: 100% 50%;
+      }
+
+      100% {
+        background-position: 0% 50%;
+      }
+    }
+
+    /* Pop clips */
+    .cheer-clip {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.6s ease-in-out;
+    }
+
+    .cheer-clip video {
+      display: block;
+      height: 260px;
+      width: auto;
+    }
+
+    .cheer-clip.visible {
+      opacity: 1;
+    }
+
+    /* Bouncer */
+    #bouncer {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.5s ease-in-out;
+    }
+
+    #bouncer video {
+      display: block;
+      height: 280px;
+      width: auto;
+    }
+
+    #bouncer.visible {
+      opacity: 1;
+    }
+
+    /* Mascot */
+    #mascot {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.5s ease-in-out;
+    }
+
+    #mascot video {
+      display: block;
+      height: 300px;
+      width: auto;
+    }
+
+    #mascot.visible {
+      opacity: 1;
+    }
+
+    /* Trail Particles */
+    .trail-particle {
+      position: absolute;
+      width: 124px;
+      height: 124px;
+      border-radius: 50%;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 0;
+      mix-blend-mode: screen;
+    }
+
+    /* Digital Clock */
+    #clock {
+      position: absolute;
+      left: 60px;
+      /* Positioned just above where the text typically sits */
+      top: calc(50% - 100px);
+      transform: translateY(-50%);
+      font-family: 'Inter', sans-serif;
+      font-size: 80px;
+      font-weight: 700;
+      color: #ffffff;
+      text-shadow: 4px 4px 0 rgba(0, 0, 0, 0.75), 0 0 40px rgba(0, 0, 0, 0.5);
+      white-space: nowrap;
+      pointer-events: none;
+      user-select: none;
+      opacity: 0.9;
+    }
+
+    /* Overlay text — anchored left-middle */
+    #overlay-text {
+      position: absolute;
+      left: 60px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-family: 'Pacifico', cursive;
+      font-size: 120px;
+      color: #ffffff;
+      text-shadow: 4px 4px 0 rgba(0, 0, 0, 0.75), 0 0 60px rgba(0, 0, 0, 0.4);
+      white-space: nowrap;
+      pointer-events: none;
+      line-height: 1.2;
+      user-select: none;
+      opacity: 0;
+      transition: opacity 0.8s ease-in-out;
+    }
+
+    #overlay-text.visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="scene">
+    <div id="clock"></div>
+    <div id="overlay-text"></div>
+    <div id="mascot">
+      <video id="mascot-video" src="muxy5.webm" muted playsinline loop></video>
+    </div>
+    <div id="bouncer">
+      <video id="bouncer-video" src="muxy4.webm" muted playsinline loop></video>
+    </div>
+  </div>
+
+  <script>
+    // ── Live config (updated by admin.html via localStorage) ──────────────────
+    const CONFIG_KEY = 'cheerOverlayConfig';
+    const cfg = {
+      mascotEnabled: true,
+      mascotSpeed: 3.5,
+      mascotTrail: true,
+      mascotTrailSize: 24,
+      mascotTrailColor1: '#06b6d4',
+      mascotTrailColor2: '#a855f7',
+      gravity: 0.58,
+      walkSpeed: 4,
+      jumpMin: -24,
+      jumpMax: -9,
+      bouncerEnabled: true,
+      bouncerTrail: true,
+      bouncerTrailSize: 24,
+      bouncerTrailColor1: '#f43f5e',
+      bouncerTrailColor2: '#fbbf24',
+      clockEnabled: true,
+      overlayText: '',
+      textSize: 120,
+      textColor: '#ffffff',
+      bgEnabled: false,
+      bgColor1: '#1a0a2e',
+      bgColor2: '#0a1628',
+      popIntervalMin: 2000,
+      popIntervalMax: 6000,
+      twitchChannel: 'muxy',
+      twitchChatBubbles: true,
+      maxBubbles: 30
+    };
+
+    function loadConfig() {
+      try {
+        const s = localStorage.getItem(CONFIG_KEY);
+        if (s) {
+          const oldChannel = cfg.twitchChannel;
+          Object.assign(cfg, JSON.parse(s));
+          if (oldChannel !== cfg.twitchChannel && window.connectTwitch) {
+            window.connectTwitch();
+          }
+        }
+      } catch (e) { }
+    }
+    loadConfig();
+
+    window.addEventListener('storage', e => {
+      if (e.key === CONFIG_KEY) { loadConfig(); updateOverlayText(); }
+    });
+
+    const syncChannel = new BroadcastChannel('cheerOverlaySync');
+    syncChannel.onmessage = (e) => {
+      try {
+        let data = e.data;
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (ex) { return; }
+        }
+
+        // Handle direct test commands from the admin dock
+        if (data && data.type === 'TEST_CHAT') {
+          if (typeof window.spawnChatBubble === 'function') {
+            window.spawnChatBubble({ 'display-name': 'SysAdmin', color: '#06b6d4' }, `This is a test message from the Admin Dashboard!`);
+          }
+          return;
+        }
+
+        if (data && data.mascotSpeed !== undefined) {
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(data)); // sync local storage fallback
+          const oldChannel = cfg.twitchChannel;
+          Object.assign(cfg, data);
+          updateOverlayText();
+          if (oldChannel !== cfg.twitchChannel && window.connectTwitch) {
+            window.connectTwitch();
+          }
+        }
+      } catch (err) {
+        console.error("Sync parsing error:", err);
+      }
+    };
+
+    // ── Scene scaling ─────────────────────────────────────────────────────────
+    const scene = document.getElementById('scene');
+    function scaleScene() {
+      const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+      scene.style.transform = `scale(${s})`;
+      scene.style.left = `${(window.innerWidth - 1920 * s) / 2}px`;
+      scene.style.top = `${(window.innerHeight - 1080 * s) / 2}px`;
+    }
+    scaleScene();
+    window.addEventListener('resize', scaleScene);
+
+    const rand = (a, b) => Math.random() * (b - a) + a;
+
+    // ── Overlay text ──────────────────────────────────────────────────────────
+    const overlayTextEl = document.getElementById('overlay-text');
+    let cachedTextRect = null;
+
+    function updateBackground() {
+      if (cfg.bgEnabled) {
+        scene.style.background = `linear-gradient(-45deg, ${cfg.bgColor1}, ${cfg.bgColor2}, ${cfg.bgColor1})`;
+        scene.style.backgroundSize = '400% 400%';
+        scene.style.animation = 'gradientBG 15s ease infinite';
+      } else {
+        scene.style.background = 'transparent';
+        scene.style.animation = 'none';
+      }
+    }
+
+    // ── Live Clock (Central Time) ─────────────────────────────────────────────
+    const clockEl = document.getElementById('clock');
+    function updateClock() {
+      if (!cfg.clockEnabled) {
+        clockEl.style.display = 'none';
+        return;
+      }
+      clockEl.style.display = 'block';
+      const now = new Date();
+      // Format to Central Time, e.g., "3:45:12 PM"
+      clockEl.textContent = now.toLocaleTimeString('en-US', {
+        timeZone: 'America/Chicago',
+        hour: 'numeric',
+        minute: 'numeric',
+        second: 'numeric',
+        hour12: true
+      });
+    }
+    setInterval(updateClock, 1000);
+
+    function updateOverlayText() {
+      updateBackground();
+      updateClock(); // Immediately hide/show on config change
+      overlayTextEl.textContent = cfg.overlayText;
+      overlayTextEl.style.fontSize = cfg.textSize + 'px';
+      overlayTextEl.style.color = cfg.textColor;
+      overlayTextEl.classList.toggle('visible', !!cfg.overlayText.trim());
+      cachedTextRect = null;
+      // Allow browser to paint before measuring
+      requestAnimationFrame(() => { cachedTextRect = computeTextRect(); });
+    }
+    updateOverlayText();
+
+    function computeTextRect() {
+      if (!cfg.overlayText.trim()) return null;
+      const sr = scene.getBoundingClientRect();
+      const sc = sr.width / 1920;
+      const r = overlayTextEl.getBoundingClientRect();
+      const padding = 10; // slight hitbox shrink so close-calls feel natural
+      return {
+        left: (r.left - sr.left) / sc + padding,
+        top: (r.top - sr.top) / sc + padding,
+        right: (r.right - sr.left) / sc - padding,
+        bottom: (r.bottom - sr.top) / sc - padding,
+        w: (r.width / sc) - padding * 2,
+        h: (r.height / sc) - padding * 2,
+      };
+    }
+
+    // Refresh rect periodically so it stays accurate after font loads etc.
+    let ticker = 0;
+    function tickTextRect() { if (++ticker % 60 === 0) cachedTextRect = computeTextRect(); }
+
+    // ── AABB collision (for mascot) ───────────────────────────────────────────
+    function collideAABB(px, py, pw, ph, vx, vy, tr) {
+      if (!tr) return { px, py, vx, vy };
+      if (px + pw <= tr.left || px >= tr.right || py + ph <= tr.top || py >= tr.bottom)
+        return { px, py, vx, vy };
+      const oL = px + pw - tr.left, oR = tr.right - px;
+      const oT = py + ph - tr.top, oB = tr.bottom - py;
+      if (Math.min(oL, oR) < Math.min(oT, oB)) {
+        if (oL < oR) return { px: tr.left - pw, py, vx: -Math.abs(vx), vy };
+        else return { px: tr.right, py, vx: Math.abs(vx), vy };
+      } else {
+        if (oT < oB) return { px, py: tr.top - ph, vx, vy: -Math.abs(vy) };
+        else return { px, py: tr.bottom, vx, vy: Math.abs(vy) };
+      }
+    }
+
+    // ── Pop clips (muxy1–muxy3) ───────────────────────────────────────────────
+    const POP_SOURCES = ['muxy1.webm', 'muxy2.webm', 'muxy3.webm'];
+    const MAX_CLIPS = 4;
+    const pool = [];
+    let activeClips = 0;
+
+    function createClip() {
+      const w = document.createElement('div'); w.className = 'cheer-clip';
+      const v = document.createElement('video');
+      v.muted = true; v.playsinline = true; v.loop = false;
+      v.addEventListener('ended', () => fadeOutClip(w));
+      w.appendChild(v); scene.appendChild(w);
+      return { wrapper: w, vid: v };
+    }
+    for (let i = 0; i < MAX_CLIPS; i++) pool.push(createClip());
+
+    function spawnClip() {
+      if (activeClips >= MAX_CLIPS) return;
+      const clip = pool.find(c => !c.wrapper.classList.contains('visible'));
+      if (!clip) return;
+      const { wrapper, vid } = clip;
+      vid.src = POP_SOURCES[Math.floor(Math.random() * POP_SOURCES.length)];
+      wrapper.style.left = rand(0, 1660) + 'px';
+      wrapper.style.top = rand(0, 820) + 'px';
+      wrapper.style.transform = Math.random() < 0.5 ? 'scaleX(-1)' : 'scaleX(1)';
+      vid.currentTime = 0; vid.play();
+      wrapper.classList.add('visible'); activeClips++;
+      wrapper._safe = setTimeout(() => fadeOutClip(wrapper), 12000);
+    }
+    function fadeOutClip(wrapper) {
+      if (!wrapper.classList.contains('visible')) return;
+      clearTimeout(wrapper._safe);
+      wrapper.classList.remove('visible');
+      activeClips = Math.max(0, activeClips - 1);
+    }
+    function scheduleNextPop() {
+      setTimeout(() => { spawnClip(); scheduleNextPop(); },
+        rand(cfg.popIntervalMin, cfg.popIntervalMax));
+    }
+    scheduleNextPop();
+
+    // ── Flying Mascot (muxy5) ─────────────────────────────────────────────────
+    const mascot = document.getElementById('mascot');
+    const mascotVid = document.getElementById('mascot-video');
+
+    // Mascot Trail pool
+    const MAX_TRAILS = 45;
+    const mascotTrailPool = [];
+    for (let i = 0; i < MAX_TRAILS; i++) {
+      const p = document.createElement('div');
+      p.className = 'trail-particle';
+      scene.insertBefore(p, mascot);
+      mascotTrailPool.push(p);
+    }
+    let mascotTrailIndex = 0;
+    let mascotTicks = 0;
+
+    let mx = rand(100, 1720), my = rand(100, 780);
+    let vx = (Math.random() < 0.5 ? 1 : -1) * cfg.mascotSpeed;
+    let vy = (Math.random() < 0.5 ? 1 : -1) * cfg.mascotSpeed;
+    let mW = 300, mH = 300;
+
+    mascotVid.addEventListener('loadedmetadata', () => {
+      mH = 300; mW = mH * (mascotVid.videoWidth / mascotVid.videoHeight);
+      mascotVid.style.width = mW + 'px'; mascotVid.style.height = mH + 'px';
+    });
+
+    function wanderVelocity() {
+      const angle = Math.atan2(vy, vx) + rand(-0.4, 0.4);
+      const spd = rand(cfg.mascotSpeed * 0.7, cfg.mascotSpeed * 1.4);
+      vx = Math.cos(angle) * spd; vy = Math.sin(angle) * spd;
+      setTimeout(wanderVelocity, rand(1500, 3500));
+    }
+    wanderVelocity();
+    mascotVid.play().catch(() => { });
+    mascot.classList.add('visible');
+
+    function animateMascot() {
+      if (!cfg.mascotEnabled) {
+        mascot.style.opacity = '0';
+        mascotTrailPool.forEach(p => p.style.opacity = '0');
+        requestAnimationFrame(animateMascot);
+        return;
+      }
+      mascot.style.opacity = '1';
+
+      tickTextRect();
+      mx += vx; my += vy;
+      // Screen edges
+      if (mx < 0) { mx = 0; vx = Math.abs(vx); }
+      if (my < 0) { my = 0; vy = Math.abs(vy); }
+      if (mx + mW > 1920) { mx = 1920 - mW; vx = -Math.abs(vx); }
+      if (my + mH > 1080) { my = 1080 - mH; vy = -Math.abs(vy); }
+      // Text collision
+      const c = collideAABB(mx, my, mW, mH, vx, vy, cachedTextRect);
+      mx = c.px; my = c.py; vx = c.vx; vy = c.vy;
+      mascot.style.left = mx + 'px';
+      mascot.style.top = my + 'px';
+      // muxy5 faces LEFT natively — flip when going right
+      mascot.style.transform = vx > 0 ? 'scaleX(-1)' : 'scaleX(1)';
+
+      if (cfg.mascotTrail && mascotTicks++ % 3 === 0) {
+        const p = mascotTrailPool[mascotTrailIndex];
+        const sz = cfg.mascotTrailSize;
+        p.style.transition = 'none';
+        p.style.width = sz + 'px';
+        p.style.height = sz + 'px';
+        p.style.left = (mx + mW / 2 - sz / 2) + 'px';
+        p.style.top = (my + mH / 2 - sz / 2) + 'px';
+        p.style.opacity = '0.7';
+        p.style.transform = 'scale(1)';
+
+        const isColor1 = Math.random() > 0.5;
+        const c1 = cfg.mascotTrailColor1, c2 = cfg.mascotTrailColor2;
+        p.style.background = isColor1 ? c1 : c2;
+        p.style.boxShadow = `0 0 ${sz * 0.6}px ${isColor1 ? c1 : c2}, 0 0 ${sz * 1.2}px ${isColor1 ? c2 : c1}`;
+
+        void p.offsetWidth; // force reflow
+
+        p.style.transition = 'opacity 0.9s ease-out, transform 0.9s ease-out';
+        p.style.opacity = '0';
+        p.style.transform = 'scale(0.1)';
+
+        mascotTrailIndex = (mascotTrailIndex + 1) % MAX_TRAILS;
+      }
+
+      requestAnimationFrame(animateMascot);
+    }
+    animateMascot();
+
+    // ── Jumping Bouncer (muxy4) ───────────────────────────────────────────────
+    const bouncer = document.getElementById('bouncer');
+    const bouncerVid = document.getElementById('bouncer-video');
+
+    // Bouncer Trail pool
+    const bouncerTrailPool = [];
+    for (let i = 0; i < MAX_TRAILS; i++) {
+      const p = document.createElement('div');
+      p.className = 'trail-particle';
+      scene.insertBefore(p, bouncer);
+      bouncerTrailPool.push(p);
+    }
+    let bouncerTrailIndex = 0;
+    let bouncerTicks = 0;
+
+    let bW = 280, bH = 280;
+    let bFloor = 1080 - bH - 20;
+    let bx = rand(100, 1640);
+    let by = bFloor;
+    let bvx = (Math.random() < 0.5 ? 1 : -1) * cfg.walkSpeed;
+    let bvy = rand(cfg.jumpMin, cfg.jumpMax);
+
+    bouncerVid.addEventListener('loadedmetadata', () => {
+      bH = 280; bW = bH * (bouncerVid.videoWidth / bouncerVid.videoHeight);
+      bouncerVid.style.width = bW + 'px'; bouncerVid.style.height = bH + 'px';
+      bFloor = 1080 - bH - 20; by = bFloor;
+    });
+    bouncerVid.play().catch(() => { });
+    bouncer.classList.add('visible');
+
+    function animateBouncer() {
+      if (!cfg.bouncerEnabled) {
+        bouncer.style.opacity = '0';
+        bouncerTrailPool.forEach(p => p.style.opacity = '0');
+        requestAnimationFrame(animateBouncer);
+        return;
+      }
+      bouncer.style.opacity = '1';
+
+      bvy += cfg.gravity;
+      bx += bvx;
+      by += bvy;
+
+      // Floor and ceiling
+      if (by >= bFloor) { by = bFloor; bvy = rand(cfg.jumpMin, cfg.jumpMax); }
+      if (by < 0) { by = 0; bvy = Math.abs(bvy) * 0.5; }
+      // Side walls
+      if (bx < 0) { bx = 0; bvx = Math.abs(bvx); }
+      if (bx + bW > 1920) { bx = 1920 - bW; bvx = -Math.abs(bvx); }
+
+      // Text collision — top = platform, sides = wall
+      const tr = cachedTextRect;
+      if (tr && bx + bW > tr.left && bx < tr.right &&
+        by + bH > tr.top && by < tr.bottom) {
+        const oL = bx + bW - tr.left, oR = tr.right - bx;
+        const oT = by + bH - tr.top, oB = tr.bottom - by;
+        if (Math.min(oL, oR) < Math.min(oT, oB)) {
+          // Side hit — reverse horizontal
+          if (oL < oR) { bx = tr.left - bW; bvx = -Math.abs(bvx); }
+          else { bx = tr.right; bvx = Math.abs(bvx); }
+        } else {
+          if (oT < oB) { // Land on top of text → jump!
+            by = tr.top - bH; bvy = rand(cfg.jumpMin, cfg.jumpMax);
+          } else {       // Hit bottom → continue falling
+            by = tr.bottom; bvy = Math.abs(bvy);
+          }
+        }
+      }
+
+      bouncer.style.left = bx + 'px';
+      bouncer.style.top = by + 'px';
+      // muxy4 faces LEFT natively — flip when going right
+      bouncer.style.transform = bvx > 0 ? 'scaleX(-1)' : 'scaleX(1)';
+
+      if (cfg.bouncerTrail && bouncerTicks++ % 3 === 0) {
+        const p = bouncerTrailPool[bouncerTrailIndex];
+        const sz = cfg.bouncerTrailSize;
+        p.style.transition = 'none';
+        p.style.width = sz + 'px';
+        p.style.height = sz + 'px';
+        p.style.left = (bx + bW / 2 - sz / 2) + 'px';
+        p.style.top = (by + bH / 2 - sz / 2) + 'px';
+        p.style.opacity = '0.7';
+        p.style.transform = 'scale(1)';
+
+        const isColor1 = Math.random() > 0.5;
+        const c1 = cfg.bouncerTrailColor1, c2 = cfg.bouncerTrailColor2;
+        p.style.background = isColor1 ? c1 : c2;
+        p.style.boxShadow = `0 0 ${sz * 0.6}px ${isColor1 ? c1 : c2}, 0 0 ${sz * 1.2}px ${isColor1 ? c2 : c1}`;
+
+        void p.offsetWidth;
+        p.style.transition = 'opacity 0.9s ease-out, transform 0.9s ease-out';
+        p.style.opacity = '0';
+        p.style.transform = 'scale(0.1)';
+        bouncerTrailIndex = (bouncerTrailIndex + 1) % MAX_TRAILS;
+      }
+
+      requestAnimationFrame(animateBouncer);
+    }
+    animateBouncer();
+
+    // ── Twitch Chat Integration ───────────────────────────────────────────────
+    let tmiClient = null;
+    let activeBubbles = 0;
+
+    // Styling for chat bubbles
+    const style = document.createElement('style');
+    style.innerHTML = `
+      .chat-bubble {
+        position: absolute;
+        background: rgba(0, 0, 0, 0.65);
+        border: 2px solid rgba(255, 255, 255, 0.15);
+        border-radius: 24px;
+        padding: 10px 18px;
+        color: white;
+        font-family: 'Inter', sans-serif;
+        font-size: 24px;
+        font-weight: 500;
+        max-width: 400px;
+        word-wrap: break-word;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+        pointer-events: none;
+        opacity: 0;
+        animation: floatUp 8s linear forwards;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        z-index: 50;
+      }
+      .chat-bubble .username {
+        font-size: 18px;
+        font-weight: 700;
+        text-shadow: 1px 1px 0 #000;
+      }
+      .chat-bubble .message {
+        line-height: 1.4;
+      }
+      .chat-bubble img.emote {
+        height: 32px;
+        vertical-align: middle;
+      }
+      @keyframes floatUp {
+        0% { transform: translateY(50px) scale(0.8); opacity: 0; }
+        5% { transform: translateY(0) scale(1.05); opacity: 1; }
+        10% { transform: translateY(-10px) scale(1); opacity: 1; }
+        80% { transform: translateY(-600px) scale(1); opacity: 1; }
+        100% { transform: translateY(-800px) scale(0.9); opacity: 0; }
+      }
+    `;
+    document.head.appendChild(style);
+
+    let connectDebounce;
+    window.connectTwitch = function () {
+      clearTimeout(connectDebounce);
+      connectDebounce = setTimeout(() => {
+        const channel = cfg.twitchChannel;
+        // Check if we are already connected to this channel
+        if (tmiClient) {
+          if (tmiClient.opts && tmiClient.opts.channels &&
+            (tmiClient.opts.channels[0] === channel || tmiClient.opts.channels[0] === '#' + channel)) {
+            return;
+          }
+          tmiClient.disconnect();
+          tmiClient = null;
+        }
+
+        if (!channel || !window.tmi) return;
+
+        tmiClient = new window.tmi.Client({ channels: [channel] });
+
+        tmiClient.connect().catch(e => {
+          console.error("TMI Connect Error:", e);
+        });
+
+        tmiClient.on('connected', () => {
+          spawnChatBubble({ 'display-name': 'System', color: '#22c55e' }, `Successfully connected to ${channel}'s chat!`);
+        });
+
+        tmiClient.on('message', (channel, tags, message, self) => {
+          if (!cfg.twitchChatBubbles || activeBubbles >= cfg.maxBubbles) return;
+          spawnChatBubble(tags, message);
+        });
+      }, 1000); // Debounce to avoid spamming connect while typing channel name
+    };
+
+    function spawnChatBubble(tags, message) {
+      activeBubbles++;
+      const el = document.createElement('div');
+      el.className = 'chat-bubble';
+
+      // Parse emotes
+      let parsedMessage = message;
+      if (tags && tags.emotes) {
+        const replacements = [];
+        Object.keys(tags.emotes).forEach(id => {
+          tags.emotes[id].forEach(pos => {
+            const [start, end] = pos.split('-').map(Number);
+            replacements.push({
+              start,
+              end,
+              url: `https://static-cdn.jtvnw.net/emoticons/v2/${id}/default/dark/3.0`
+            });
+          });
+        });
+
+        // Sort descending so replacing later chars doesn't mess up earlier indices
+        replacements.sort((a, b) => b.start - a.start);
+
+        replacements.forEach(rep => {
+          const img = `<img class="emote" src="${rep.url}" alt="emote">`;
+          parsedMessage = parsedMessage.substring(0, rep.start) + img + parsedMessage.substring(rep.end + 1);
+        });
+      }
+
+      const color = (tags && tags.color) ? tags.color : '#a855f7';
+      const name = (tags && tags['display-name']) ? tags['display-name'] : ((tags && tags.username) ? tags.username : 'User');
+
+      el.innerHTML = `
+        <div class="username" style="color: ${color}">${name}</div>
+        <div class="message">${parsedMessage}</div>
+      `;
+
+      // Start at random spot on the lower screen
+      el.style.left = rand(50, window.innerWidth > 500 ? window.innerWidth - 450 : 1500) + 'px';
+      el.style.top = rand(parseInt(scene.style.height || 1080) - 400, parseInt(scene.style.height || 1080) - 100) + 'px';
+
+      scene.appendChild(el);
+
+      // Cleanup after animation completes
+      setTimeout(() => {
+        if (el.parentNode) el.parentNode.removeChild(el);
+        activeBubbles--;
+      }, 8000);
+    }
+
+    // Initial connect call
+    setTimeout(() => { if (window.connectTwitch) window.connectTwitch(); }, 500);
+
+  </script>
+</body>
+
+</html>
